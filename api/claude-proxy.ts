@@ -4,6 +4,15 @@ import { createClient } from '@supabase/supabase-js';
 const CLAUDE_API_URL = 'https://api.anthropic.com/v1/messages';
 const CLAUDE_MODEL = 'claude-sonnet-4-20250514';
 
+// The slice of Anthropic's Messages response this file actually reads.
+// response.json() is unknown under Node types, and naming the shape beats
+// casting to any.
+interface AnthropicMessage {
+  content: Array<{ type: string; text?: string }>;
+  usage?: { input_tokens?: number; output_tokens?: number };
+  stop_reason?: string;
+}
+
 // Get allowed origins from environment variable, or use default for development.
 // The app calls this endpoint with a relative URL, so normal use is same-origin
 // and CORS never applies. These checks only matter for cross-origin callers,
@@ -679,8 +688,8 @@ GUIDELINES:
       throw new Error('The AI service could not complete that request. Try again.');
     }
 
-    const data = await response.json();
-    const textContent = data.content.find((c: { type: string }) => c.type === 'text');
+    const data = (await response.json()) as AnthropicMessage;
+    const textContent = data.content.find((c) => c.type === 'text');
     const result = textContent?.text || '';
 
     // One structured line per paid call, so Vercel logs can answer who spent

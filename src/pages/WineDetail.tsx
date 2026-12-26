@@ -274,7 +274,7 @@ export function WineDetail() {
                 {wine.estimatedValue && (
                   <span className="flex items-center gap-2">
                     <TrendingUp className="w-4 h-4 text-green-500" />
-                    Market: {formatPrice(wine.estimatedValue)}
+                    AI estimate, not a market price: {formatPrice(wine.estimatedValue)}
                   </span>
                 )}
                 {wine.storageLocation && (
