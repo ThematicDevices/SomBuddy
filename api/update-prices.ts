@@ -90,6 +90,29 @@ Return ONLY a JSON object with the format: {"estimatedPrice": 45.00, "priceRange
 }
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
+  // PAUSED. This endpoint asks Claude to guess retail prices from training
+  // data and writes the midpoint into wines.estimated_value with the service
+  // role key, for every user, with no source, date, range, or confidence.
+  // The cron is removed from vercel.json, and this guard also stops the
+  // "refresh prices" button in src/pages/Collection.tsx, which otherwise
+  // lets any signed-in user trigger a write across everyone's cellar. The
+  // 24-hour cooldown on that button lives in localStorage, so it limits
+  // nobody who clears it.
+  //
+  // Turning this back on is a deliberate act: set PRICE_UPDATES_ENABLED=true
+  // in Vercel. Do that only after the fixes in the patch README are in, in
+  // particular the date_modified column, which does not exist in
+  // supabase/schema.sql. If production matches the schema, every update
+  // below already errors, the error is swallowed, and the endpoint still
+  // reports success after paying Anthropic for every wine.
+  if (process.env.PRICE_UPDATES_ENABLED !== 'true') {
+    return res.status(503).json({
+      error: 'Price updates are paused',
+      message:
+        'Estimated values are not being refreshed. Purchase price is the number of record.',
+    });
+  }
+
   // This endpoint can be called by Vercel Cron, with a CRON_SECRET, or by an authenticated user JWT
   const authHeader = req.headers.authorization;
   const cronSecret = process.env.CRON_SECRET;
@@ -115,8 +138,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
   }
 
-  // If no cronSecret is configured (dev mode), allow through
-  if (!isAuthorized && cronSecret) {
+  // Fail closed. The old check allowed everyone through when CRON_SECRET
+  // was unset, which meant a missing env var silently turned an endpoint
+  // holding the service role key into a public one. Local development can
+  // set CRON_SECRET in .env.local like production does.
+  if (!isAuthorized) {
     return res.status(401).json({ error: 'Unauthorized' });
   }
 

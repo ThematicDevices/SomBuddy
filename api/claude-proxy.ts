@@ -1,25 +1,37 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
+import { createClient } from '@supabase/supabase-js';
 
 const CLAUDE_API_URL = 'https://api.anthropic.com/v1/messages';
 const CLAUDE_MODEL = 'claude-sonnet-4-20250514';
 
-// Get allowed origins from environment variable, or use default for development
+// Get allowed origins from environment variable, or use default for development.
+// The app calls this endpoint with a relative URL, so normal use is same-origin
+// and CORS never applies. These checks only matter for cross-origin callers,
+// and CORS is not authentication: see authenticate() below.
 const getAllowedOrigin = (req: VercelRequest): string => {
   const origin = req.headers.origin;
-  const allowedOrigins = process.env.ALLOWED_ORIGINS?.split(',') || [];
+  if (!origin) return '';
 
-  // In development, allow localhost
-  if (origin?.includes('localhost') || origin?.includes('127.0.0.1')) {
+  let url: URL;
+  try {
+    url = new URL(origin);
+  } catch {
+    return '';
+  }
+
+  // In development, allow localhost (exact hostname, so localhost.evil.com
+  // does not qualify the way a substring check allowed it to)
+  if (url.hostname === 'localhost' || url.hostname === '127.0.0.1') {
     return origin;
   }
 
-  // Check if origin is in allowed list
-  if (origin && allowedOrigins.includes(origin)) {
-    return origin;
-  }
-
-  // For Vercel deployments, allow the default Vercel domains
-  if (origin?.includes('.vercel.app')) {
+  // Check if origin is in allowed list. Preview deployments belong in
+  // ALLOWED_ORIGINS by name. The old "any .vercel.app" rule reflected every
+  // Vercel customer's site, so it is gone.
+  const allowedOrigins = (process.env.ALLOWED_ORIGINS?.split(',') || [])
+    .map((o) => o.trim())
+    .filter(Boolean);
+  if (allowedOrigins.includes(origin)) {
     return origin;
   }
 
@@ -31,11 +43,144 @@ const setCorsHeaders = (req: VercelRequest, res: VercelResponse) => {
   const allowedOrigin = getAllowedOrigin(req);
   if (allowedOrigin) {
     res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
-    res.setHeader('Access-Control-Allow-Credentials', 'true');
+    res.setHeader('Vary', 'Origin');
   }
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  // Authorization must be listed or a cross-origin preflight carrying the
+  // Supabase bearer token fails before the request is ever sent.
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  res.setHeader('Access-Control-Max-Age', '86400');
 };
+
+// ---------------------------------------------------------------------------
+// Authentication
+//
+// This endpoint spends the Anthropic key, so it requires a Supabase session.
+// The pattern matches api/update-prices.ts (bearer token, then
+// supabase.auth.getUser), with two deliberate differences:
+//
+// 1. It fails closed. update-prices.ts lets everyone through when
+//    CRON_SECRET is unset; this function returns 500 when its own config is
+//    missing and 401 when the caller has no valid session.
+// 2. It validates with the anon key, not the service role key. getUser()
+//    asks the Supabase Auth server whether the token is real, and that call
+//    needs no privilege. The service role key has no business in a function
+//    that never writes to the database.
+//
+// There is no cron-secret path here. Nothing legitimate calls this endpoint
+// without a signed-in user.
+// ---------------------------------------------------------------------------
+
+interface AuthenticatedUser {
+  id: string;
+  email?: string;
+}
+
+type AuthOutcome =
+  | { ok: true; user: AuthenticatedUser }
+  | { ok: false; status: number; error: string };
+
+async function authenticate(req: VercelRequest): Promise<AuthOutcome> {
+  const supabaseUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
+  const supabaseAnonKey =
+    process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY;
+
+  if (!supabaseUrl || !supabaseAnonKey) {
+    console.error('claude-proxy: Supabase URL or anon key is not configured');
+    return { ok: false, status: 500, error: 'Authentication is not configured' };
+  }
+
+  const authHeader = req.headers.authorization;
+  if (!authHeader?.startsWith('Bearer ')) {
+    return { ok: false, status: 401, error: 'Sign in to use AI features' };
+  }
+
+  const token = authHeader.slice('Bearer '.length).trim();
+  if (!token) {
+    return { ok: false, status: 401, error: 'Sign in to use AI features' };
+  }
+
+  const supabase = createClient(supabaseUrl, supabaseAnonKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+
+  // getUser(token) verifies the token with the Auth server, so a forged,
+  // expired, or revoked token does not pass. Do not replace this with a
+  // local JWT decode, which checks the shape of a token and nothing else.
+  const { data, error } = await supabase.auth.getUser(token);
+  if (error || !data.user) {
+    return { ok: false, status: 401, error: 'Your session has expired. Sign in again.' };
+  }
+
+  // Optional allowlist. Authentication alone is weak while public signup is
+  // open, because a stranger can register and hold a perfectly valid token.
+  // Set ALLOWED_USER_EMAILS (comma separated) to limit AI spend to known
+  // people, or leave it unset to allow every signed-in user.
+  const allowedEmails = (process.env.ALLOWED_USER_EMAILS?.split(',') || [])
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+  if (allowedEmails.length > 0) {
+    const email = data.user.email?.toLowerCase();
+    if (!email || !allowedEmails.includes(email)) {
+      console.warn(`claude-proxy: rejected user ${data.user.id}, not on the AI allowlist`);
+      return { ok: false, status: 403, error: 'This account does not have access to AI features' };
+    }
+  }
+
+  return { ok: true, user: { id: data.user.id, email: data.user.email } };
+}
+
+// Best-effort per-user rate limit. Vercel runs several instances and recycles
+// them, so this map is a speed bump against a runaway loop or a stuck batch
+// import, not a real quota. The hard ceiling belongs in the Anthropic console
+// (a workspace spend limit), and a durable per-user quota belongs in a
+// Supabase table. See the patch README. Default 120 calls per hour, which a
+// sequential batch import of a hundred labels fits inside.
+// Set AI_RATE_LIMIT_PER_HOUR=0 to disable.
+const RATE_LIMIT_WINDOW_MS = 60 * 60 * 1000;
+const callsByUser = new Map<string, number[]>();
+
+function checkRateLimit(userId: string): { allowed: boolean; retryAfterSeconds: number } {
+  const configured = Number(process.env.AI_RATE_LIMIT_PER_HOUR);
+  const limit = Number.isFinite(configured) && process.env.AI_RATE_LIMIT_PER_HOUR !== undefined
+    ? configured
+    : 120;
+  if (limit <= 0) return { allowed: true, retryAfterSeconds: 0 };
+
+  const now = Date.now();
+  const recent = (callsByUser.get(userId) || []).filter(
+    (t) => now - t < RATE_LIMIT_WINDOW_MS
+  );
+
+  if (recent.length >= limit) {
+    callsByUser.set(userId, recent);
+    const retryAfterSeconds = Math.max(
+      1,
+      Math.ceil((RATE_LIMIT_WINDOW_MS - (now - recent[0])) / 1000)
+    );
+    return { allowed: false, retryAfterSeconds };
+  }
+
+  recent.push(now);
+  callsByUser.set(userId, recent);
+  return { allowed: true, retryAfterSeconds: 0 };
+}
+
+// Input ceilings. Everything in the body becomes Anthropic input tokens, and
+// the body is entirely client-supplied, so an authenticated caller could
+// otherwise send a two-thousand-wine "collection" on every chat message.
+// The limits sit well above real use (the restaurant action already slices
+// to 100 wines, and Vercel rejects bodies over about 4.5 MB anyway).
+function findOversizedField(body: RequestBody): string | null {
+  if ((body.imageBase64?.length ?? 0) > 5_500_000) return 'imageBase64';
+  if ((body.wineListImage?.length ?? 0) > 5_500_000) return 'wineListImage';
+  if ((body.wineListText?.length ?? 0) > 100_000) return 'wineListText';
+  if ((body.userQuery?.length ?? 0) > 8_000) return 'userQuery';
+  if ((body.mealDescription?.length ?? 0) > 4_000) return 'mealDescription';
+  if ((body.wines?.length ?? 0) > 2_000) return 'wines';
+  if ((body.conversationHistory?.length ?? 0) > 60) return 'conversationHistory';
+  return null;
+}
 
 interface RequestBody {
   action: 'extract-wine' | 'enrich-wine' | 'sommelier-chat' | 'restaurant-advisor';
@@ -191,14 +336,35 @@ Output: {
 `;
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
-  // Handle CORS preflight
+  setCorsHeaders(req, res);
+
+  // Handle CORS preflight. Preflight carries no Authorization header by
+  // design, so it stays unauthenticated and returns headers only.
   if (req.method === 'OPTIONS') {
-    setCorsHeaders(req, res);
     return res.status(200).end();
   }
 
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
+  }
+
+  // Authenticate before reading the body or touching the Anthropic key.
+  const auth = await authenticate(req);
+  if (!auth.ok) {
+    return res.status(auth.status).json({ error: auth.error });
+  }
+
+  const oversized = findOversizedField((req.body ?? {}) as RequestBody);
+  if (oversized) {
+    return res.status(413).json({ error: `Request field too large: ${oversized}` });
+  }
+
+  const rate = checkRateLimit(auth.user.id);
+  if (!rate.allowed) {
+    res.setHeader('Retry-After', String(rate.retryAfterSeconds));
+    return res.status(429).json({
+      error: 'AI limit reached for this hour. Try again later.',
+    });
   }
 
   try {
@@ -507,19 +673,32 @@ GUIDELINES:
     });
 
     if (!response.ok) {
+      // Anthropic's error body goes to the server log, not to the browser.
       const errorText = await response.text();
-      throw new Error(`Claude API error: ${response.status} - ${errorText}`);
+      console.error(`Claude API error ${response.status} for user ${auth.user.id} (${action}): ${errorText}`);
+      throw new Error('The AI service could not complete that request. Try again.');
     }
 
     const data = await response.json();
     const textContent = data.content.find((c: { type: string }) => c.type === 'text');
     const result = textContent?.text || '';
 
-    setCorsHeaders(req, res);
+    // One structured line per paid call, so Vercel logs can answer who spent
+    // what. Token counts come from Anthropic, not from an estimate. No prompt
+    // text, no image, no token value goes in the log.
+    console.log(JSON.stringify({
+      event: 'claude_proxy_call',
+      userId: auth.user.id,
+      action,
+      model: CLAUDE_MODEL,
+      inputTokens: data.usage?.input_tokens ?? null,
+      outputTokens: data.usage?.output_tokens ?? null,
+      stopReason: data.stop_reason ?? null,
+    }));
+
     return res.status(200).json({ result });
   } catch (error) {
     console.error('Claude proxy error:', error);
-    setCorsHeaders(req, res);
     return res.status(500).json({
       error: error instanceof Error ? error.message : 'Unknown error'
     });

@@ -10,13 +10,10 @@
       "maxDuration": 300
     }
   },
-  "crons": [
-    {
-      "path": "/api/update-prices",
-      "schedule": "0 23 * * 0"
-    }
-  ],
   "rewrites": [
-    { "source": "/(.*)", "destination": "/" }
+    {
+      "source": "/(.*)",
+      "destination": "/"
+    }
   ]
 }

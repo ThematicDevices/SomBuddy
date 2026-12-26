@@ -1,4 +1,5 @@
 import { Wine, WineColor, VarietalBlend, RestaurantAnalysis } from '../types';
+import { supabase } from '../lib/supabase';
 
 // Separate interface for AI-extracted tasting profile (not the same as user TastingNote)
 interface AITastingProfile {
@@ -36,6 +37,81 @@ interface WineInfoForEnrichment {
 
 // Use relative URL for Vercel serverless function
 const CLAUDE_PROXY_URL = '/api/claude-proxy';
+
+/**
+ * The one door to the AI proxy, and the one place that knows about auth.
+ *
+ * /api/claude-proxy requires a Supabase session, because it spends the
+ * Anthropic key. Every AI feature (label scan, batch import, enrichment,
+ * sommelier chat, restaurant advisor) already funnels through this file, so
+ * sending the token here covers all of them and no page or hook changes.
+ * The header shape matches the existing call in src/pages/Collection.tsx,
+ * which already sends session.access_token to /api/update-prices.
+ *
+ * The token is read at call time rather than passed in from a component.
+ * That keeps a long batch import from holding a token that expired halfway
+ * through, and it avoids threading a session through five call sites.
+ */
+async function getAccessToken(forceRefresh = false): Promise<string | null> {
+  if (forceRefresh) {
+    const { data, error } = await supabase.auth.refreshSession();
+    if (error) return null;
+    return data.session?.access_token ?? null;
+  }
+  const { data, error } = await supabase.auth.getSession();
+  if (error) return null;
+  return data.session?.access_token ?? null;
+}
+
+async function postToProxy(payload: Record<string, unknown>, token: string): Promise<Response> {
+  return fetch(CLAUDE_PROXY_URL, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(payload),
+  });
+}
+
+async function callClaudeProxy(payload: Record<string, unknown>): Promise<string> {
+  const token = await getAccessToken();
+  if (!token) {
+    throw new Error('Sign in to use AI features.');
+  }
+
+  let response = await postToProxy(payload, token);
+
+  // A token can expire between getSession() and the server checking it,
+  // which is a real risk in a batch import that runs for minutes. Refresh
+  // once and retry once. A second 401 means the session is genuinely gone,
+  // so say that instead of looping.
+  if (response.status === 401) {
+    const refreshed = await getAccessToken(true);
+    if (refreshed && refreshed !== token) {
+      response = await postToProxy(payload, refreshed);
+    }
+  }
+
+  if (!response.ok) {
+    const errorData = await response.json().catch(() => ({}));
+    if (response.status === 401) {
+      throw new Error(errorData.error || 'Your session has expired. Sign in again.');
+    }
+    if (response.status === 429) {
+      throw new Error(errorData.error || 'AI limit reached for this hour. Try again later.');
+    }
+    throw new Error(errorData.error || `Request failed with status ${response.status}`);
+  }
+
+  const data = await response.json();
+
+  if (data.error) {
+    throw new Error(data.error);
+  }
+
+  return data.result;
+}
 
 const VALID_WINE_COLORS: WineColor[] = ['red', 'white', 'rosé', 'sparkling', 'dessert', 'fortified', 'orange'];
 
@@ -117,58 +193,24 @@ export async function extractWineFromImage(
   imageBase64: string,
   mimeType: string
 ): Promise<ExtractedWineData> {
-  const response = await fetch(CLAUDE_PROXY_URL, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      action: 'extract-wine',
-      imageBase64,
-      mimeType,
-    }),
+  const result = await callClaudeProxy({
+    action: 'extract-wine',
+    imageBase64,
+    mimeType,
   });
 
-  if (!response.ok) {
-    const errorData = await response.json().catch(() => ({}));
-    throw new Error(errorData.error || `Request failed with status ${response.status}`);
-  }
-
-  const data = await response.json();
-
-  if (data.error) {
-    throw new Error(data.error);
-  }
-
-  return parseWineResponse(data.result);
+  return parseWineResponse(result);
 }
 
 export async function enrichWineData(
   wineInfo: WineInfoForEnrichment
 ): Promise<ExtractedWineData> {
-  const response = await fetch(CLAUDE_PROXY_URL, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      action: 'enrich-wine',
-      wineInfo,
-    }),
+  const result = await callClaudeProxy({
+    action: 'enrich-wine',
+    wineInfo,
   });
 
-  if (!response.ok) {
-    const errorData = await response.json().catch(() => ({}));
-    throw new Error(errorData.error || `Request failed with status ${response.status}`);
-  }
-
-  const data = await response.json();
-
-  if (data.error) {
-    throw new Error(data.error);
-  }
-
-  return parseWineResponse(data.result);
+  return parseWineResponse(result);
 }
 
 export async function getSommelierRecommendation(
@@ -176,31 +218,14 @@ export async function getSommelierRecommendation(
   wines: Wine[],
   conversationHistory: Array<{ role: string; content: string }>
 ): Promise<string> {
-  const response = await fetch(CLAUDE_PROXY_URL, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      action: 'sommelier-chat',
-      userQuery,
-      wines,
-      conversationHistory,
-    }),
+  const result = await callClaudeProxy({
+    action: 'sommelier-chat',
+    userQuery,
+    wines,
+    conversationHistory,
   });
 
-  if (!response.ok) {
-    const errorData = await response.json().catch(() => ({}));
-    throw new Error(errorData.error || `Request failed with status ${response.status}`);
-  }
-
-  const data = await response.json();
-
-  if (data.error) {
-    throw new Error(data.error);
-  }
-
-  return data.result;
+  return result;
 }
 
 function parseRestaurantResponse(jsonString: string): RestaurantAnalysis {
@@ -268,33 +293,16 @@ export async function getRestaurantRecommendation(
   wineListText?: string,
   mealDescription?: string
 ): Promise<RestaurantAnalysis> {
-  const response = await fetch(CLAUDE_PROXY_URL, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      action: 'restaurant-advisor',
-      restaurantName,
-      corkageFee,
-      wines,
-      wineListImage,
-      wineListMimeType,
-      wineListText,
-      mealDescription,
-    }),
+  const result = await callClaudeProxy({
+    action: 'restaurant-advisor',
+    restaurantName,
+    corkageFee,
+    wines,
+    wineListImage,
+    wineListMimeType,
+    wineListText,
+    mealDescription,
   });
 
-  if (!response.ok) {
-    const errorData = await response.json().catch(() => ({}));
-    throw new Error(errorData.error || `Request failed with status ${response.status}`);
-  }
-
-  const data = await response.json();
-
-  if (data.error) {
-    throw new Error(data.error);
-  }
-
-  return parseRestaurantResponse(data.result);
+  return parseRestaurantResponse(result);
 }
