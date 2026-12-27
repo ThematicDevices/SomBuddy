@@ -3,8 +3,14 @@
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/wine-glass.svg" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#722f37" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <!-- Cellar ink, so the browser chrome and the launch paint match the app
+         instead of flashing a different color first. -->
+    <meta name="theme-color" content="#14100E" />
+    <!-- Unchanged in this slice, and it should not stay. Doc 02 section 3.2
+         wants Fraunces and Inter self-hosted, which deletes these three
+         lines. Keeping them for now means Inter and the Playfair fallback
+         still load exactly as they did before. -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Playfair+Display:wght@400;500;600;700&display=swap" rel="stylesheet">

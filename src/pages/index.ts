@@ -1,3 +1,4 @@
+export { Tonight } from './Tonight';
 export { Dashboard } from './Dashboard';
 export { Collection } from './Collection';
 export { AddWine } from './AddWine';
@@ -6,6 +7,7 @@ export { WineDetail } from './WineDetail';
 export { Sommelier } from './Sommelier';
 export { Settings } from './Settings';
 export { Search } from './Search';
+export { Notes } from './Notes';
 export { Login } from './Login';
 export { Signup } from './Signup';
 export { ForgotPassword } from './ForgotPassword';
