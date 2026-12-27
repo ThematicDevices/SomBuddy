@@ -159,7 +159,7 @@ export function Dashboard() {
             </div>
             <div>
               <p className="text-2xl font-bold" style={{ color: 'var(--text-primary)' }}>{formatPrice(stats.totalValue)}</p>
-              <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>Collection Value</p>
+              <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>Total Paid</p>
             </div>
           </div>
         </div>

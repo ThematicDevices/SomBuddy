@@ -4,6 +4,15 @@ import { createClient } from '@supabase/supabase-js';
 const CLAUDE_API_URL = 'https://api.anthropic.com/v1/messages';
 const CLAUDE_MODEL = 'claude-sonnet-4-20250514';
 
+// The slice of Anthropic's Messages response this file actually reads.
+// response.json() is unknown under Node types, and naming the shape beats
+// casting to any.
+interface AnthropicMessage {
+  content: Array<{ type: string; text?: string }>;
+  usage?: { input_tokens?: number; output_tokens?: number };
+  stop_reason?: string;
+}
+
 interface Wine {
   id: string;
   producer: string;
@@ -66,8 +75,8 @@ Return ONLY a JSON object with the format: {"estimatedPrice": 45.00, "priceRange
       return null;
     }
 
-    const data = await response.json();
-    const textContent = data.content.find((c: { type: string }) => c.type === 'text');
+    const data = (await response.json()) as AnthropicMessage;
+    const textContent = data.content.find((c) => c.type === 'text');
     const result = textContent?.text || '';
 
     // Parse the JSON response
@@ -157,7 +166,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const { data: wines, error: fetchError } = await supabase
       .from('wines')
       .select('id, producer, wine_name, vintage, region, country, varietals, estimated_value, user_id')
-      .gt('quantity', 0); // Only update wines that are still in collection
+      .gt('quantity', 0) as { data: Wine[] | null; error: { message: string } | null }; // Only update wines that are still in collection
+    // Cast above: the client has no generated Database type, so the row
+    // shape comes from the Wine interface at the top of this file.
 
     if (fetchError) {
       throw new Error(`Failed to fetch wines: ${fetchError.message}`);

@@ -5,23 +5,7 @@ import { useAllWines } from '../hooks/useWineQueries';
 import { WineCard, WineCardSkeletonList } from '../components';
 import { searchWines, filterWines, isNearEndOfDrinkingWindow, isPastPrime, getDrinkingWindowStoplight } from '../utils';
 import { DrinkingStatus, WineColor, wineColorOptions, Wine } from '../types';
-import { Search, SlidersHorizontal, X, Wine as WineIcon, PlusCircle, Loader2, ChevronDown, ArrowUpDown, RefreshCw } from 'lucide-react';
-import { useAuth } from '../contexts/AuthContext';
-import { useToast } from '../contexts/ToastContext';
-
-const PRICES_LAST_UPDATED_KEY = 'sombuddy_prices_last_updated';
-const COOLDOWN_MS = 24 * 60 * 60 * 1000;
-
-function formatLastUpdated(timestamp: number): string {
-  const diffMs = Date.now() - timestamp;
-  const diffMinutes = Math.floor(diffMs / 60000);
-  if (diffMinutes < 1) return 'just now';
-  if (diffMinutes < 60) return `${diffMinutes} minute${diffMinutes === 1 ? '' : 's'} ago`;
-  const diffHours = Math.floor(diffMinutes / 60);
-  if (diffHours < 24) return `${diffHours} hour${diffHours === 1 ? '' : 's'} ago`;
-  const diffDays = Math.floor(diffHours / 24);
-  return `${diffDays} day${diffDays === 1 ? '' : 's'} ago`;
-}
+import { Search, SlidersHorizontal, X, Wine as WineIcon, PlusCircle, Loader2, ChevronDown, ArrowUpDown } from 'lucide-react';
 
 type SortOption = 'newest' | 'oldest' | 'price-high' | 'price-low' | 'drink-window' | 'vintage-new' | 'vintage-old' | 'name';
 type DrinkWindowFilter = 'any' | 'ready' | 'aging' | 'ending-soon' | 'past-prime';
@@ -85,41 +69,13 @@ function filterByDrinkWindow(wines: Wine[], filter: DrinkWindowFilter): Wine[] {
   });
 }
 
+// No price refresh here on purpose. The old button called /api/update-prices,
+// which stored undated AI guesses as if they were market prices, and PR #4
+// paused that endpoint. Purchase price is the honest number until a sourced,
+// dated valuation exists.
 export function Collection() {
   const { wines, isLoading, isFetching, hasNextPage, fetchNextPage, totalCount } = useAllWines();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { session } = useAuth();
-  const { showToast } = useToast();
-  const [isUpdatingPrices, setIsUpdatingPrices] = useState(false);
-  const [lastPricesUpdated, setLastPricesUpdated] = useState<number | null>(() => {
-    const stored = localStorage.getItem(PRICES_LAST_UPDATED_KEY);
-    return stored ? Number(stored) : null;
-  });
-
-  const isPriceUpdateOnCooldown = lastPricesUpdated !== null && Date.now() - lastPricesUpdated < COOLDOWN_MS;
-
-  const handleRefreshPrices = async () => {
-    if (!session?.access_token || isUpdatingPrices || isPriceUpdateOnCooldown) return;
-    setIsUpdatingPrices(true);
-    try {
-      const response = await fetch('/api/update-prices', {
-        method: 'GET',
-        headers: {
-          Authorization: `Bearer ${session.access_token}`,
-        },
-      });
-      if (!response.ok) throw new Error('Request failed');
-      const now = Date.now();
-      localStorage.setItem(PRICES_LAST_UPDATED_KEY, String(now));
-      setLastPricesUpdated(now);
-      showToast('Prices updated successfully', 'success');
-    } catch {
-      showToast('Failed to update prices', 'error');
-    } finally {
-      setIsUpdatingPrices(false);
-    }
-  };
-
   const [searchQuery, setSearchQuery] = useState(searchParams.get('q') || '');
   const [showFilters, setShowFilters] = useState(false);
   const [sortBy, setSortBy] = useState<SortOption>((searchParams.get('sort') as SortOption) || 'newest');
@@ -263,26 +219,6 @@ export function Collection() {
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <div className="flex flex-col items-end">
-            <button
-              onClick={handleRefreshPrices}
-              disabled={isUpdatingPrices || isPriceUpdateOnCooldown}
-              className="flex items-center gap-2 px-4 py-2 text-white rounded-lg transition-colors font-medium text-sm disabled:opacity-50 disabled:cursor-not-allowed"
-              style={{ background: 'var(--accent-wine)' }}
-            >
-              {isUpdatingPrices ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <RefreshCw className="w-4 h-4" />
-              )}
-              {isUpdatingPrices ? 'Updating...' : 'Refresh Prices'}
-            </button>
-            {lastPricesUpdated !== null && (
-              <span className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                Last updated: {formatLastUpdated(lastPricesUpdated)}
-              </span>
-            )}
-          </div>
           <Link
             to="/add"
             className="flex items-center gap-2 px-4 py-2 text-white rounded-lg transition-colors font-medium text-sm"
