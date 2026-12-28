@@ -2,18 +2,63 @@
 @tailwind components;
 @tailwind utilities;
 
+/*
+  Dark cellar tokens, 02-experience-design.md section 1.1, plus the legacy
+  variables the existing pages still read.
+
+  Bordeaux (#7A1E2B) fails as text on ink at 1.84:1, so --accent is a fill
+  and --accent-text (#E07A88) carries bordeaux words and icons. Do not tidy
+  that back into one variable.
+
+  Fonts: Fraunces and Inter should be self-hosted variable woff2 subsets
+  (doc 02 section 3.2), Latin plus Latin Extended, because producer names
+  need é, ü, and ñ. This slice adds no font binaries and no new network
+  call. The follow-up drops the files in public/fonts/, adds @font-face
+  here, and deletes the Google Fonts <link> from index.html. Until then the
+  stacks in tailwind.config.js fall back to what index.html already loads.
+*/
 :root {
-  --bg-primary: #0f0d0b;
-  --bg-surface: #1a1612;
-  --bg-card: #201c18;
-  --bg-card-hover: #262119;
-  --border-subtle: rgba(255,255,255,0.06);
-  --border-medium: rgba(255,255,255,0.1);
-  --text-primary: #f5f0eb;
-  --text-secondary: #9c9189;
-  --text-muted: #5c5248;
-  --accent-wine: #c4505a;
-  --accent-gold: #d4af37;
+  --bg: #14100E;
+  --surface: #1E1915;
+  --surface-raised: #2A231D;
+  --border: #3A322A;
+  --text: #F3EDE3;
+  --text-2: #C9BBA6;
+  --text-3: #A99A86;
+  --accent: #7A1E2B;
+  --on-accent: #F3EDE3;
+  --accent-text: #E07A88;
+  --accent-mid: #C85A6A;
+  --brass: #C6A15B;
+  --brass-bright: #D9BC7A;
+  --sage: #8A9A7B;
+  --sage-text: #A8B99A;
+  --amber: #D9A441;
+  --error: #E88A7A;
+
+  /*
+    Legacy aliases. Existing pages read these names, so pointing them at the
+    cellar tokens moves every dark surface in the app onto one palette
+    without touching a single page. Two of them are not a straight swap:
+
+    --text-muted was #5c5248, which did not come close to passing on ink.
+    It now reads as --text-3, so captions get legible rather than pretty.
+    --accent-wine does double duty in the old code as both a button fill
+    and as text, so it cannot become bordeaux. It takes --accent-mid, the
+    one value that survives both jobs, while .btn-primary below uses the
+    real bordeaux fill where a fill is actually what is happening.
+  */
+  --bg-primary: var(--bg);
+  --bg-surface: var(--surface);
+  --bg-card: var(--surface);
+  --bg-card-hover: var(--surface-raised);
+  --border-subtle: rgba(58, 50, 42, 0.65);
+  --border-medium: var(--border);
+  --text-primary: var(--text);
+  --text-secondary: var(--text-2);
+  --text-muted: var(--text-3);
+  --accent-wine: var(--accent-mid);
+  --accent-gold: var(--brass);
 }
 
 @layer base {
@@ -23,8 +68,27 @@
   }
 
   body {
+    /*
+      Deliberately still dark text. Several existing pages render light
+      cards (bg-white and friends) and inherit this color, so flipping the
+      body to parchment in a shell slice would blank out text inside them.
+      The shell's chrome sets parchment for itself, and new pages set their
+      own. Flip this when the last light page moves over.
+    */
     @apply text-charcoal-900;
-    background-color: #0f0d0b;
+    background-color: var(--bg);
+  }
+
+  /* One visible focus ring for the whole app: brass, 2px, offset. Pages
+     that never thought about keyboard use get it for free. */
+  :focus-visible {
+    outline: 2px solid var(--brass);
+    outline-offset: 2px;
+  }
+
+  /* Counts, prices, and vintages line up in columns. */
+  .tnum {
+    font-variant-numeric: tabular-nums;
   }
 }
 
@@ -95,19 +159,21 @@
   }
 
   .input-base:focus {
-    border-color: var(--accent-wine);
-    box-shadow: 0 0 0 2px rgba(196, 80, 90, 0.2);
+    border-color: var(--brass);
+    box-shadow: 0 0 0 2px rgba(198, 161, 91, 0.35);
   }
 
   .btn-primary {
-    @apply px-4 py-2 text-white rounded-lg
+    @apply px-4 py-2 rounded-lg
            disabled:opacity-50 disabled:cursor-not-allowed
-           font-medium transition-colors;
-    background: var(--accent-wine);
+           font-medium transition;
+    /* A real fill, so real bordeaux, with parchment on it at 8.81:1. */
+    background: var(--accent);
+    color: var(--on-accent);
   }
 
   .btn-primary:hover:not(:disabled) {
-    background: #b34450;
+    filter: brightness(1.18);
   }
 
   .btn-secondary {
@@ -117,7 +183,7 @@
   }
 
   .btn-secondary:hover {
-    background: rgba(255,255,255,0.05);
+    background: var(--surface-raised);
     color: var(--text-primary);
   }
 
@@ -134,8 +200,8 @@
   }
 
   .glass-card {
-    background: rgba(26, 22, 18, 0.85);
-    backdrop-filter: blur(12px);
+    background: rgba(30, 25, 21, 0.88);
+    backdrop-filter: blur(16px);
     border: 1px solid var(--border-subtle);
   }
 }
@@ -146,11 +212,11 @@
 }
 
 ::-webkit-scrollbar-track {
-  background: #2a2520;
+  background: var(--surface);
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #3d3630;
+  background: var(--border);
   border-radius: 4px;
 }
 
@@ -173,7 +239,12 @@ input[type="number"] {
   padding-bottom: env(safe-area-inset-bottom, 0);
 }
 
-/* Touch-friendly tap targets */
+/*
+  Touch targets. The shell builds to 48px directly, per doc 02 section 6.
+  This legacy floor stays at 44px for now, because raising it globally
+  would reflow dense existing screens (wine form, batch queue) that nobody
+  has looked at yet. Raise it page by page, then raise it here.
+*/
 @media (pointer: coarse) {
   button,
   a,
@@ -188,4 +259,32 @@ input[type="number"] {
 html {
   scroll-behavior: smooth;
   -webkit-overflow-scrolling: touch;
+}
+
+/*
+  Reduced motion: movement becomes a short crossfade, and nothing loops.
+  Shimmer skeletons stop moving but keep their shape, so loading states
+  still read as loading states.
+*/
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 120ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 120ms !important;
+  }
+
+  .animate-slide-in,
+  .animate-modal-in {
+    animation-name: fade-in;
+  }
+
+  .animate-shimmer {
+    animation: none;
+  }
 }
